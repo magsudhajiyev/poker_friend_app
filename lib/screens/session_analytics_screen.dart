@@ -3,6 +3,9 @@ import '../services/live_session_notification_service.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'dart:ui' as ui;
 import '../models/game_types.dart';
+import '../models/tracked_session.dart';
+import '../utils/session_money.dart';
+import '../utils/session_time.dart';
 import '../services/firebase_service.dart';
 import '../services/local_storage_service.dart';
 import '../services/dealer_service.dart';
@@ -53,6 +56,8 @@ class _SessionAnalyticsScreenState extends State<SessionAnalyticsScreen> {
   List<Map<String, dynamic>> _stackHistory = [];
   List<Map<String, dynamic>> _rebuys = [];
   List<Map<String, dynamic>> _hands = [];
+  late Map<String, dynamic> _session = Map.of(widget.sessionData);
+  bool get _isTracked => isTrackedSession(_session);
   double _totalInvested = 0.0;
   double _finalStack = 0.0;
   double _profitLoss = 0.0;
@@ -321,22 +326,21 @@ class _SessionAnalyticsScreenState extends State<SessionAnalyticsScreen> {
         hands = await LocalStorageService.getSessionHands(widget.sessionId);
       }
 
+      // FirebaseService.getSession returns null on a read error (it does not
+      // throw), so the SQLite copy must be tried here too.
+      sessionDetails ??= await LocalStorageService.getSession(widget.sessionId);
+      // A stale list row (SQLite fallback) must not hide the saved result.
+      _session = SessionMoney.merge(widget.sessionData, sessionDetails);
+
       final stackHistory = List<Map<String, dynamic>>.from(
           sessionDetails?['stackHistory'] ?? []);
-      var rebuys =
-          List<Map<String, dynamic>>.from(sessionDetails?['rebuys'] ?? []);
-      if (rebuys.isEmpty) {
-        // Full hand-logging sessions don't persist a 'rebuys' array, but every
-        // rebuy is recorded in stackHistory — derive them (same as DealerService)
-        rebuys = stackHistory
-            .where((entry) => entry['changeType'] == 'rebuy')
-            .map((entry) => {
-                  'amount': entry['changeAmount'],
-                  'stackSize': entry['stackSize'],
-                  'timestamp': entry['timestamp'],
-                })
-            .toList();
-      }
+      // Full sessions derive rebuys from stackHistory (same as DealerService);
+      // a tracked session also counts its add-ons.
+      final rebuys = SessionMoney.investments(
+        rebuys: LocalStorageService.decodeRebuys(sessionDetails?['rebuys']),
+        stackHistory: stackHistory,
+        tracked: _isTracked,
+      );
 
       setState(() {
         _stackHistory = stackHistory;
@@ -354,37 +358,38 @@ class _SessionAnalyticsScreenState extends State<SessionAnalyticsScreen> {
   }
 
   void _calculateSessionAnalytics() {
-    final gameType = widget.sessionData['gameType'];
+    final gameType = _session['gameType'];
     final isCashGame = gameType == 'cash' || gameType == GameType.cash.name;
 
-    if (_stackHistory.isNotEmpty) {
+    final trackedStack = (_session['currentStack'] as num?)?.toDouble();
+    if (_isTracked && trackedStack != null) {
+      // The end sheet's cash-out is saved as currentStack; the last history
+      // point can be older.
+      _finalStack = trackedStack;
+    } else if (_stackHistory.isNotEmpty) {
       _finalStack = _stackHistory.last['stackSize']?.toDouble() ?? 0.0;
     } else {
-      _finalStack = widget.sessionData['finalStack']?.toDouble() ??
-          widget.sessionData['currentStack']?.toDouble() ??
+      _finalStack = _session['finalStack']?.toDouble() ??
+          _session['currentStack']?.toDouble() ??
           0.0;
     }
 
     if (isCashGame) {
-      final sessionTotalBuyIn =
-          widget.sessionData['totalBuyIn']?.toDouble() ?? 0.0;
-      final initialBuyIn = widget.sessionData['buyInAmount']?.toDouble() ?? 0.0;
-      final totalRebuyAmount = _rebuys.fold<double>(
-          0.0, (sum, rebuy) => sum + (rebuy['amount']?.toDouble() ?? 0.0));
-      final calculatedTotal = initialBuyIn + totalRebuyAmount;
-      _totalInvested = (sessionTotalBuyIn > calculatedTotal)
-          ? sessionTotalBuyIn
-          : calculatedTotal;
+      _totalInvested =
+          SessionMoney.totalInvested(session: _session, investments: _rebuys);
       _profitLoss = _finalStack - _totalInvested;
     } else {
-      _totalInvested = widget.sessionData['totalBuyIn']?.toDouble() ??
-          widget.sessionData['buyInAmount']?.toDouble() ??
-          0.0;
-      _profitLoss = widget.sessionData['averageGrowth']?.toDouble() ?? 0.0;
+      _totalInvested = _isTracked
+          ? SessionMoney.totalInvested(
+              session: _session, investments: _rebuys)
+          : _session['totalBuyIn']?.toDouble() ??
+              _session['buyInAmount']?.toDouble() ??
+              0.0;
+      _profitLoss = _session['averageGrowth']?.toDouble() ?? 0.0;
 
       if (_profitLoss == 0.0 && _stackHistory.length > 1) {
         double startingStack =
-            widget.sessionData['startingStack']?.toDouble() ?? 0.0;
+            _session['startingStack']?.toDouble() ?? 0.0;
         if (startingStack == 0.0 && _stackHistory.isNotEmpty) {
           final initialEntry = _stackHistory.firstWhere(
             (entry) => entry['changeType'] == 'initial',
@@ -414,7 +419,7 @@ class _SessionAnalyticsScreenState extends State<SessionAnalyticsScreen> {
   }
 
   bool _isCashGame() {
-    final gameType = widget.sessionData['gameType'];
+    final gameType = _session['gameType'];
     return gameType == 'cash' || gameType == GameType.cash.name;
   }
 
@@ -430,49 +435,23 @@ class _SessionAnalyticsScreenState extends State<SessionAnalyticsScreen> {
     return CurrencyService.formatCash(amount);
   }
 
-  String _formatDuration() {
-    final startTime = widget.sessionData['startTime'];
-    final endTime = widget.sessionData['endTime'];
-    if (startTime != null && endTime != null) {
-      try {
-        final start = DateTime.parse(startTime);
-        final end = DateTime.parse(endTime);
-        final duration = end.difference(start);
-        final hours = duration.inHours;
-        final minutes = duration.inMinutes % 60;
-        if (hours > 0) {
-          return '${hours}h ${minutes}m';
-        } else {
-          return '${minutes}m';
-        }
-      } catch (e) {
-        return AppLocalizations.of(context).commonNotAvailable;
-      }
-    }
-    return AppLocalizations.of(context).commonNotAvailable;
-  }
+  String _formatDuration() =>
+      SessionTime.durationText(_session) ??
+      AppLocalizations.of(context).commonNotAvailable;
 
   String _formatHourlyRate() {
-    final startTime = widget.sessionData['startTime'];
-    final endTime = widget.sessionData['endTime'];
-    if (startTime == null || endTime == null)
-      return AppLocalizations.of(context).commonNotAvailable;
-    try {
-      final start = DateTime.parse(startTime);
-      final end = DateTime.parse(endTime);
-      final minutes = end.difference(start).inMinutes;
-      if (minutes < 60) return AppLocalizations.of(context).commonNotAvailable;
-      final hourly = _profitLoss / (minutes / 60);
-      final prefix = hourly >= 0 ? '+' : '';
-      return '$prefix${CurrencyService.formatCash(hourly)}/h';
-    } catch (e) {
+    final d = SessionTime.duration(_session);
+    if (d == null || d.inMinutes < 60) {
       return AppLocalizations.of(context).commonNotAvailable;
     }
+    final hourly = _profitLoss / (d.inMinutes / 60);
+    final prefix = hourly >= 0 ? '+' : '';
+    return '$prefix${CurrencyService.formatCash(hourly)}/h';
   }
 
   String _formatFinished() {
-    final place = widget.sessionData['finishedPlace'];
-    final field = widget.sessionData['fieldSize'];
+    final place = _session['finishedPlace'];
+    final field = _session['fieldSize'];
     if (place != null && field != null) {
       return '$place / $field';
     } else if (place != null) {
@@ -484,7 +463,7 @@ class _SessionAnalyticsScreenState extends State<SessionAnalyticsScreen> {
   double? _getTournamentCashout() {
     // prizeWon == 0 is a valid recorded cashout (busted out of the money).
     // Only null (never recorded) means we can't show it — chips ≠ money.
-    final prize = widget.sessionData['prizeWon']?.toDouble();
+    final prize = _session['prizeWon']?.toDouble();
     return prize;
   }
 

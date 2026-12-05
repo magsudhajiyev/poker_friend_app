@@ -83,13 +83,13 @@ class StackAnalytics {
   }
 
   /// Cash profit in currency. Requires an explicit `profit`, or a final/current
-  /// stack together with a positive `totalBuyIn`.
+  /// stack together with a non-negative stored `totalBuyIn` (0 = freeroll).
   static double? sessionProfit(Map<String, dynamic> session) {
     final explicit = (session['profit'] as num?)?.toDouble();
     if (explicit != null) return explicit;
 
     final buyIn = (session['totalBuyIn'] as num?)?.toDouble();
-    if (buyIn == null || buyIn <= 0) return null;
+    if (buyIn == null || buyIn < 0) return null;
 
     double? endStack = (session['finalStack'] as num?)?.toDouble() ??
         (session['currentStack'] as num?)?.toDouble();

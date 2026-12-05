@@ -123,11 +123,25 @@ void main() {
       expect(c.startingStack, 20000);
     });
 
-    test('buy-in is required', () {
+    test('negative buy-in is rejected', () {
       expect(
           () => TrackedSessionService.start(
-              name: 'x', gameType: GameType.cash, buyIn: 0),
+              name: 'x', gameType: GameType.cash, buyIn: -1),
           throwsArgumentError);
+    });
+
+    test('0 buy-in (freeroll) starts, cash and tournament', () async {
+      final c = await TrackedSessionService.start(
+          name: 'F', gameType: GameType.cash, buyIn: 0);
+      expect(c.buyIn, 0);
+      expect(c.startingStack, 0);
+      final t = await TrackedSessionService.start(
+          name: 'F',
+          gameType: GameType.tournament,
+          buyIn: 0,
+          startingStack: 10000);
+      expect(t.buyIn, 0);
+      expect(t.startingStack, 10000);
     });
   });
 
@@ -324,6 +338,81 @@ void main() {
           TrackedSession.fromSession(
               'x', {'sessionType': 'hand_group', 'startTime': 'z'}),
           isNull);
+    });
+  });
+
+  group('blinds (2026-12-01)', () {
+    test('start saves the blinds and the BB ante on the session', () async {
+      final s = await TrackedSessionService.start(
+          name: 'T',
+          gameType: GameType.tournament,
+          buyIn: 50,
+          smallBlind: 100,
+          bigBlind: 200,
+          hasBBante: true);
+      expect(b.created!.smallBlind, 100);
+      expect(b.created!.bigBlind, 200);
+      expect(b.created!.hasBBante, isTrue);
+      expect(s.hasBlinds, isTrue);
+    });
+
+    test('a session started without blinds has none', () async {
+      final s = await TrackedSessionService.start(
+          name: 'x', gameType: GameType.cash, buyIn: 100);
+      expect(s.hasBlinds, isFalse);
+    });
+
+    test('fromSession reads Firestore (bool) and SQLite (0/1) docs', () {
+      final base = {
+        'sessionType': 'tracked',
+        'startTime': '2026-11-25T20:00:00.000',
+        'smallBlind': 0.25,
+        'bigBlind': 0.5,
+      };
+      final cloud = TrackedSession.fromSession('a', {...base, 'hasBBante': true});
+      expect(cloud!.smallBlind, 0.25);
+      expect(cloud.bigBlind, 0.5);
+      expect(cloud.hasBBante, isTrue);
+      final local = TrackedSession.fromSession('a', {...base, 'hasBBante': 1});
+      expect(local!.hasBBante, isTrue);
+    });
+
+    test('old docs (0/0 or missing) have no blinds', () {
+      final old = TrackedSession.fromSession('a', {
+        'sessionType': 'tracked',
+        'startTime': '2026-11-25T20:00:00.000',
+        'smallBlind': 0,
+        'bigBlind': 0,
+      });
+      expect(old!.hasBlinds, isFalse);
+      final none = TrackedSession.fromSession(
+          'a', {'sessionType': 'tracked', 'startTime': '2026-11-25T20:00:00.000'});
+      expect(none!.hasBlinds, isFalse);
+    });
+
+    test('updateBlinds writes through the seam; invalid blinds are ignored',
+        () async {
+      final writes = <String>[];
+      TrackedSessionService.writeBlinds =
+          (id, sb, bb, ante) async => writes.add('$id:$sb/$bb:$ante');
+      await TrackedSessionService.updateBlinds('s', 200, 400, true);
+      await TrackedSessionService.updateBlinds('s', 0, 0, false);
+      expect(writes, ['s:200.0/400.0:true']);
+    });
+
+    test('updateBlinds never throws', () async {
+      TrackedSessionService.writeBlinds =
+          (id, sb, bb, ante) async => throw StateError('offline');
+      await TrackedSessionService.updateBlinds('s', 1, 2, false);
+    });
+
+    test('withBlinds keeps the target and adds the blinds', () {
+      const t = SingleHandSessionTarget('s', 'n', GameType.cash);
+      expect(t.hasBlinds, isFalse);
+      final w = t.withBlinds(1, 2, false);
+      expect(w.hasBlinds, isTrue);
+      expect(w.id, 's');
+      expect(w.bigBlind, 2);
     });
   });
 }

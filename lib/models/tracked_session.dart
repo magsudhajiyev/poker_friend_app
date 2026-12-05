@@ -27,6 +27,22 @@ class SingleHandSessionTarget {
   final String name;
   final GameType gameType;
   final bool isFull;
+
+  /// The session's current blinds when known (tracked sessions); null for
+  /// targets built without a session read and for old sessions without blinds.
+  final double? smallBlind;
+  final double? bigBlind;
+  final bool hasBBante;
   const SingleHandSessionTarget(this.id, this.name, this.gameType,
-      {this.isFull = false});
+      {this.isFull = false,
+      this.smallBlind,
+      this.bigBlind,
+      this.hasBBante = false});
+
+  /// True when the target carries usable blinds.
+  bool get hasBlinds => (smallBlind ?? 0) > 0 && (bigBlind ?? 0) > 0;
+
+  SingleHandSessionTarget withBlinds(double sb, double bb, bool ante) =>
+      SingleHandSessionTarget(id, name, gameType,
+          isFull: isFull, smallBlind: sb, bigBlind: bb, hasBBante: ante);
 }

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:fl_chart/fl_chart.dart';
 import 'dart:async';
+import '../utils/session_time.dart';
 import 'dart:ui' as ui;
 import 'dart:math' as math;
 import 'package:intl/intl.dart';
@@ -1464,40 +1465,9 @@ class _HomeScreenState extends State<HomeScreen>
     }
   }
 
-  DateTime _parseSessionDate(Map<String, dynamic> session) {
-    try {
-      var createdAt = session['createdAt'];
-      var timestamp = session['timestamp'];
-
-      if (createdAt != null) {
-        if (createdAt.runtimeType.toString().contains('Timestamp')) {
-          return (createdAt as dynamic).toDate();
-        }
-        if (createdAt is DateTime) {
-          return createdAt;
-        }
-        if (createdAt is String) {
-          return DateTime.tryParse(createdAt) ?? DateTime(2000);
-        }
-      }
-
-      if (timestamp != null) {
-        if (timestamp.runtimeType.toString().contains('Timestamp')) {
-          return (timestamp as dynamic).toDate();
-        }
-        if (timestamp is DateTime) {
-          return timestamp;
-        }
-        if (timestamp is String) {
-          return DateTime.tryParse(timestamp) ?? DateTime(2000);
-        }
-      }
-
-      return DateTime(2000);
-    } catch (e) {
-      return DateTime(2000);
-    }
-  }
+  /// Sort key only: a session without any usable time sorts last.
+  DateTime _parseSessionDate(Map<String, dynamic> session) =>
+      SessionTime.start(session) ?? DateTime(2000);
 
   Future<Map<String, dynamic>> _getEarningsData() async {
     try {
@@ -3151,38 +3121,21 @@ class _HomeScreenState extends State<HomeScreen>
   Widget _buildSessionRow(Map<String, dynamic> session) {
     String sessionName = session['sessionName'] ?? '';
     if (sessionName.isEmpty) {
-      final createdAt = _parseSessionDate(session);
       final gameType = session['gameType'] ?? AppLocalizations.of(context).homePokerFallback;
-      final dateStr = DateFormat('MMM d').format(createdAt);
-      sessionName = '$gameType Session - $dateStr';
+      final started = SessionTime.start(session);
+      sessionName = started == null
+          ? '$gameType Session'
+          : '$gameType Session - ${DateFormat('MMM d').format(started)}';
     }
 
-    final createdAt = _parseSessionDate(session);
-    final formattedDate = DateFormat('MMM d').format(createdAt);
+    final startedAt = SessionTime.start(session);
+    final formattedDate =
+        startedAt == null ? '' : DateFormat('MMM d').format(startedAt);
     final isTournament = (session['gameType'] ?? 'cash').toLowerCase() == 'tournament';
 
-    // Calculate duration
-    String durationText = '';
-    try {
-      final start = _parseSessionDate(session);
-      final endRaw = session['endTime'];
-      if (endRaw != null) {
-        DateTime end;
-        if (endRaw is Timestamp) {
-          end = endRaw.toDate();
-        } else if (endRaw is String) {
-          end = DateTime.parse(endRaw);
-        } else {
-          end = start;
-        }
-        final diff = end.difference(start);
-        if (diff.inHours > 0) {
-          durationText = '${diff.inHours}h ${diff.inMinutes % 60}m';
-        } else {
-          durationText = '${diff.inMinutes}m';
-        }
-      }
-    } catch (_) {}
+    // Duration + date come from startTime/endTime; a missing time hides the
+    // chip instead of showing a 2000-01-01 default.
+    final durationText = SessionTime.durationText(session) ?? '';
 
     return ScaleTapFeedback(
       onTap: () => Navigator.push(
@@ -3243,7 +3196,7 @@ class _HomeScreenState extends State<HomeScreen>
                         _buildInfoChip(durationText),
                       if (durationText.isNotEmpty)
                         const SizedBox(width: 4),
-                      _buildInfoChip(formattedDate),
+                      if (formattedDate.isNotEmpty) _buildInfoChip(formattedDate),
                     ],
                   ),
                 ],

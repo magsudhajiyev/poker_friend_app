@@ -762,7 +762,8 @@ class _SessionHistoryScreenState extends State<SessionHistoryScreen> with Single
     // subtract a money buy-in from a chip stack. P/L is only known when
     // prizeWon was recorded (0 prize = busted = -totalBuyIn). Without it,
     // show no P/L rather than a nonsense chips-minus-money number.
-    final totalBuyIn = (session['totalBuyIn'] ?? session['buyInAmount'] ?? 0).toDouble();
+    final buyInRaw = session['totalBuyIn'] ?? session['buyInAmount'];
+    final totalBuyIn = (buyInRaw ?? 0).toDouble();
     final double? profitLoss;
     if (isTournament) {
       final prizeRaw = session['prizeWon'];
@@ -772,7 +773,8 @@ class _SessionHistoryScreenState extends State<SessionHistoryScreen> with Single
       // Cash: stacks are money, so final stack - total buy-in is real P/L.
       // Old records without buy-in data can't produce a meaningful number.
       final stackRaw = session['currentStack'] ?? session['finalStack'];
-      profitLoss = (totalBuyIn > 0 && stackRaw != null)
+      // A stored 0 (tracked freeroll) is a real buy-in; null = old data.
+      profitLoss = (buyInRaw != null && totalBuyIn >= 0 && stackRaw != null)
           ? (stackRaw as num).toDouble() - totalBuyIn
           : null;
     }

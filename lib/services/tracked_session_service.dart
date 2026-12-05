@@ -18,7 +18,8 @@ import 'logger_service.dart';
 
 /// A running or finished "Track a session" session: a real session for money
 /// and time that only holds single hands (docs/features/single-hand-setup-v2.md,
-/// D17-D24). No seats, no blinds.
+/// D17-D24). No seats; the blinds are optional
+/// (D21, changed 2026-12-01).
 class TrackedSession {
   final String id;
   final String name;
@@ -30,6 +31,13 @@ class TrackedSession {
   final double startingStack;
   final DateTime startTime;
 
+  /// Current blinds; 0/0 on sessions started before blinds were asked (the
+  /// hand setup then falls back to the last-used blinds). Tournament blinds
+  /// follow the level the player last logged a hand at.
+  final double smallBlind;
+  final double bigBlind;
+  final bool hasBBante;
+
   const TrackedSession({
     required this.id,
     required this.name,
@@ -37,7 +45,12 @@ class TrackedSession {
     required this.buyIn,
     required this.startingStack,
     required this.startTime,
+    this.smallBlind = 0,
+    this.bigBlind = 0,
+    this.hasBBante = false,
   });
+
+  bool get hasBlinds => smallBlind > 0 && bigBlind > 0;
 
   /// Reads a `poker_sessions` map (Firestore or SQLite). Null when it is not a
   /// tracked session or has no usable start time.
@@ -54,6 +67,9 @@ class TrackedSession {
       buyIn: buyIn ?? 0,
       startingStack: (m['startingStack'] as num?)?.toDouble() ?? 0,
       startTime: start,
+      smallBlind: (m['smallBlind'] as num?)?.toDouble() ?? 0,
+      bigBlind: (m['bigBlind'] as num?)?.toDouble() ?? 0,
+      hasBBante: m['hasBBante'] == true || m['hasBBante'] == 1,
     );
   }
 
@@ -143,8 +159,12 @@ class TrackedSessionService {
     required GameType gameType,
     required double buyIn,
     double? startingStack,
+    double smallBlind = 0,
+    double bigBlind = 0,
+    bool hasBBante = false,
   }) async {
-    if (buyIn <= 0) throw ArgumentError('Buy-in must be positive');
+    // 0 is a freeroll; only a negative buy-in is invalid.
+    if (buyIn < 0) throw ArgumentError('Buy-in must not be negative');
     // Service-level rule: nothing is created while another session runs.
     await SessionStartGate.assertNoRunning();
     final cash = gameType == GameType.cash;
@@ -155,6 +175,9 @@ class TrackedSessionService {
       buyIn: buyIn,
       startingStack: cash ? buyIn : (startingStack ?? 0),
       startTime: now(),
+      smallBlind: smallBlind,
+      bigBlind: bigBlind,
+      hasBBante: hasBBante,
     );
     await backend.create(session);
     AppDataCache.markSessionsDirty();
@@ -171,6 +194,31 @@ class TrackedSessionService {
     return SingleHandSessionTarget(r.sessionId, r.name,
         r.gameType == 'tournament' ? GameType.tournament : GameType.cash);
   }
+
+  /// Saves the session's current blinds (cloud + SQLite) after a hand was
+  /// logged at other blinds (tournament levels rise). Never throws.
+  static Future<void> updateBlinds(
+      String id, double smallBlind, double bigBlind, bool hasBBante) async {
+    if (smallBlind <= 0 || bigBlind <= 0) return;
+    try {
+      await writeBlinds(id, smallBlind, bigBlind, hasBBante);
+    } catch (e) {
+      LoggerService.log('Tracked session blinds update failed: $e',
+          level: LogLevel.WARNING);
+    }
+  }
+
+  @visibleForTesting
+  static Future<void> Function(String id, double sb, double bb, bool ante)
+      writeBlinds = (id, sb, bb, ante) async {
+    await LocalStorageService.updateSessionBlinds(id, sb, bb, ante);
+    await FirebaseService.updateIndividualSession(
+      sessionId: id,
+      smallBlind: sb,
+      bigBlind: bb,
+      hasBBante: ante,
+    ).timeout(const Duration(seconds: 4));
+  };
 
   /// The running FULL logging session as a (resume-only) target, or null.
   static Future<SingleHandSessionTarget?> runningFullTarget() async {
@@ -281,6 +329,39 @@ class TrackedSessionService {
     return true;
   }
 
+  /// Mirrors the running money (stack, total invested, add-on/rebuy history)
+  /// into SQLite. The cloud write already happened in the hub; without this
+  /// the offline/fallback row shows the buy-in only. Never throws.
+  static Future<void> mirrorMoney(
+    String id, {
+    double? currentStack,
+    double? totalBuyIn,
+    List<Map<String, dynamic>>? rebuys,
+    List<Map<String, dynamic>>? stackHistory,
+  }) =>
+      mirror(id,
+          currentStack: currentStack,
+          totalBuyIn: totalBuyIn,
+          rebuys: rebuys,
+          stackHistory: stackHistory);
+
+  @visibleForTesting
+  static Future<void> Function(
+    String id, {
+    double? currentStack,
+    double? totalBuyIn,
+    List<Map<String, dynamic>>? rebuys,
+    List<Map<String, dynamic>>? stackHistory,
+  }) mirror = (id,
+          {currentStack, totalBuyIn, rebuys, stackHistory}) =>
+      LocalStorageService.updateSessionMoney(
+        sessionId: id,
+        currentStack: currentStack,
+        totalBuyIn: totalBuyIn,
+        rebuys: rebuys,
+        stackHistory: stackHistory,
+      );
+
   /// Throws the session and its hands away (both stores).
   static Future<void> discard(String id) async {
     await backend.discard(id);
@@ -309,8 +390,9 @@ class FirebaseTrackedSessionBackend implements TrackedSessionBackend {
   Future<void> create(TrackedSession s) async {
     await LocalStorageService.saveSession(
       sessionId: s.id,
-      smallBlind: 0,
-      bigBlind: 0,
+      smallBlind: s.smallBlind,
+      bigBlind: s.bigBlind,
+      hasBBante: s.hasBBante,
       playerCount: 0,
       startTime: s.startTime.toIso8601String(),
       gameType: s.gameType,
@@ -318,10 +400,23 @@ class FirebaseTrackedSessionBackend implements TrackedSessionBackend {
       sessionType: kTrackedSessionType,
       sessionName: s.name,
     );
+    await LocalStorageService.updateSessionMoney(
+      sessionId: s.id,
+      currentStack: s.startingStack,
+      stackHistory: [
+        {
+          'timestamp': s.startTime.toIso8601String(),
+          'stackSize': s.startingStack,
+          'changeType': 'initial',
+          'changeAmount': s.buyIn,
+        }
+      ],
+    );
     await _queued(
       FirebaseService.createSession(
-        smallBlind: 0,
-        bigBlind: 0,
+        smallBlind: s.smallBlind,
+        bigBlind: s.bigBlind,
+        hasBBante: s.hasBBante,
         playerCount: 0,
         gameType: s.gameType,
         sessionName: s.name,
@@ -385,6 +480,15 @@ class FirebaseTrackedSessionBackend implements TrackedSessionBackend {
     int? fieldSize,
     double? prizeWon,
   }) async {
+    // SQLite first: it is the fallback row when the cloud read fails, and it
+    // must carry the same result as the cloud doc.
+    await LocalStorageService.updateSessionMoney(
+      sessionId: id,
+      currentStack: currentStack,
+      finishedPlace: finishedPlace,
+      fieldSize: fieldSize,
+      prizeWon: prizeWon,
+    );
     try {
       await _queued(
         FirebaseService.updateIndividualSession(

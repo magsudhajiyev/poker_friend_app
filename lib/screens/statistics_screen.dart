@@ -1104,8 +1104,8 @@ class _StatisticsScreenState extends State<StatisticsScreen>
         _buildDivider(),
         _buildStatListItem(
           l10n.statsRoi,
-          '${_roiPercent.toStringAsFixed(1)}%',
-          numericValue: _roiPercent,
+          _tournamentTotalBuyIn > 0 ? '${_roiPercent.toStringAsFixed(1)}%' : na,
+          numericValue: _tournamentTotalBuyIn > 0 ? _roiPercent : null,
           numericFormat: (v) => '${v.toStringAsFixed(1)}%',
         ),
         _buildDivider(),

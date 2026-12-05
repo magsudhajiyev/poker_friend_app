@@ -24,7 +24,7 @@ class LocalStorageService {
 
     return await openDatabase(
       dbPath,
-      version: 23,
+      version: 25,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE sessions(
@@ -49,7 +49,13 @@ class LocalStorageService {
             biggestPot REAL DEFAULT 0,
             skippedHands INTEGER DEFAULT 0,
             isTutorial INTEGER DEFAULT 0,
-            sessionType TEXT
+            sessionType TEXT,
+            currentStack REAL,
+            finishedPlace INTEGER,
+            fieldSize INTEGER,
+            prizeWon REAL,
+            rebuys TEXT,
+            hasBBante INTEGER
           )
         ''');
 
@@ -222,6 +228,14 @@ class LocalStorageService {
           // Single-hand per-seat stack source (JSON). Additive, idempotent.
           await _addColumnIfMissing(db, 'hands', 'stackSources', 'TEXT');
         }
+        if (oldVersion < 24) {
+          // Session money + result mirror (tracked sessions): without these
+          // the offline/fallback row lost the cash-out, finish and prize.
+          await _ensureSessionsV24Columns(db);
+        }
+        if (oldVersion < 25) {
+          await _ensureSessionsV25Columns(db);
+        }
       },
       onOpen: (db) async {
         // Self-healing: the range grid table is derived data and test
@@ -232,6 +246,16 @@ class LocalStorageService {
           await _ensureRangeGridColumns(db);
         } catch (e) {
           debugPrint('Error ensuring range_grid_index: $e');
+        }
+        try {
+          await _ensureSessionsV24Columns(db);
+        } catch (e) {
+          debugPrint('Error ensuring sessions v24 columns: $e');
+        }
+        try {
+          await _ensureSessionsV25Columns(db);
+        } catch (e) {
+          debugPrint('Error ensuring sessions v25 columns: $e');
         }
         // Same self-healing for the v20 easy-logging columns.
         try {
@@ -494,6 +518,7 @@ class LocalStorageService {
     bool isTutorial = false,
     String? sessionType, // 'hand_group' for single-hand groups, else null
     String? sessionName,
+    bool? hasBBante,
   }) async {
     try {
       final db = await database;
@@ -515,6 +540,7 @@ class LocalStorageService {
         'isTutorial': isTutorial ? 1 : 0,
         if (sessionType != null) 'sessionType': sessionType,
         if (sessionName != null) 'sessionName': sessionName,
+        if (hasBBante != null) 'hasBBante': hasBBante ? 1 : 0,
       };
 
       if (buyInAmount != null) {
@@ -1004,7 +1030,11 @@ class LocalStorageService {
       // Normalize SQLite ints to booleans so local and Firestore session maps
       // look identical to the UI
       return sessions
-          .map((s) => {...s, 'isTutorial': s['isTutorial'] == 1})
+          .map((s) => {
+                ...s,
+                'isTutorial': s['isTutorial'] == 1,
+                'rebuys': decodeRebuys(s['rebuys']),
+              })
           .toList();
     } catch (e) {
       debugPrint('Error getting user sessions: $e');
@@ -1273,6 +1303,84 @@ class LocalStorageService {
     }
   }
 
+  static Future<void> _ensureSessionsV24Columns(Database db) async {
+    await _addColumnIfMissing(db, 'sessions', 'currentStack', 'REAL');
+    await _addColumnIfMissing(db, 'sessions', 'finishedPlace', 'INTEGER');
+    await _addColumnIfMissing(db, 'sessions', 'fieldSize', 'INTEGER');
+    await _addColumnIfMissing(db, 'sessions', 'prizeWon', 'REAL');
+    await _addColumnIfMissing(db, 'sessions', 'rebuys', 'TEXT');
+  }
+
+  /// v25: BB ante flag of a session (tracked sessions keep their blinds).
+  static Future<void> _ensureSessionsV25Columns(Database db) async {
+    await _addColumnIfMissing(db, 'sessions', 'hasBBante', 'INTEGER');
+  }
+
+  /// Mirrors the current blinds of a session (tracked sessions).
+  static Future<void> updateSessionBlinds(
+      String sessionId, double smallBlind, double bigBlind, bool hasBBante) async {
+    try {
+      final db = await database;
+      await db.update(
+          'sessions',
+          {
+            'smallBlind': smallBlind,
+            'bigBlind': bigBlind,
+            'hasBBante': hasBBante ? 1 : 0,
+            'updatedAt': DateTime.now().toIso8601String(),
+          },
+          where: 'id = ?',
+          whereArgs: [sessionId]);
+    } catch (e) {
+      debugPrint('Error mirroring session blinds locally: $e');
+    }
+  }
+
+  /// Mirrors the money / result fields of a session (what the cloud doc gets
+  /// from `updateIndividualSession`) so the SQLite fallback shows the same
+  /// cash-out, finish, prize and total invested. Null arguments are untouched.
+  static Future<void> updateSessionMoney({
+    required String sessionId,
+    double? currentStack,
+    double? totalBuyIn,
+    int? finishedPlace,
+    int? fieldSize,
+    double? prizeWon,
+    List<Map<String, dynamic>>? rebuys,
+    List<Map<String, dynamic>>? stackHistory,
+  }) async {
+    try {
+      final db = await database;
+      final data = <String, dynamic>{
+        'updatedAt': DateTime.now().toIso8601String(),
+        if (currentStack != null) 'currentStack': currentStack,
+        if (totalBuyIn != null) 'totalBuyIn': totalBuyIn,
+        if (finishedPlace != null) 'finishedPlace': finishedPlace,
+        if (fieldSize != null) 'fieldSize': fieldSize,
+        if (prizeWon != null) 'prizeWon': prizeWon,
+        if (rebuys != null) 'rebuys': _safeJsonEncode(rebuys),
+        if (stackHistory != null) 'stackHistory': _safeJsonEncode(stackHistory),
+      };
+      await db.update('sessions', data,
+          where: 'id = ?', whereArgs: [sessionId]);
+    } catch (e) {
+      debugPrint('Error mirroring session money locally: $e');
+    }
+  }
+
+  /// SQLite `rebuys` TEXT -> list (empty when absent or malformed).
+  static List<Map<String, dynamic>> decodeRebuys(Object? raw) {
+    if (raw is List) {
+      return [for (final e in raw) if (e is Map) Map<String, dynamic>.from(e)];
+    }
+    if (raw is String && raw.isNotEmpty) {
+      try {
+        return decodeRebuys(jsonDecode(raw));
+      } catch (_) {}
+    }
+    return [];
+  }
+
   // Update session with progress data
   static Future<void> updateSession({
     required String sessionId,
@@ -1417,8 +1525,7 @@ class LocalStorageService {
         sessionData['stackHistory'] = [];
       }
 
-      // Add empty rebuys for compatibility (local storage doesn't track rebuys separately yet)
-      sessionData['rebuys'] = sessionData['rebuys'] ?? [];
+      sessionData['rebuys'] = decodeRebuys(sessionData['rebuys']);
 
       // Normalize SQLite int to boolean (matches Firestore session shape)
       sessionData['isTutorial'] = sessionData['isTutorial'] == 1;
