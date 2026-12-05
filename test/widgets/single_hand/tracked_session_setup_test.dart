@@ -8,6 +8,7 @@ import 'package:poker_logger/models/game_types.dart';
 import 'package:poker_logger/models/single_hand_setup.dart';
 import 'package:poker_logger/screens/tracked_session_setup_screen.dart';
 import 'package:poker_logger/widgets/single_hand/v2/game_pill_sheet.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 Widget _app(Widget home) => MaterialApp(
       localizationsDelegates: AppLocalizations.localizationsDelegates,
@@ -17,7 +18,7 @@ Widget _app(Widget home) => MaterialApp(
 
 void main() {
   group('Track a session setup (D21)', () {
-    testWidgets('Start needs a buy-in; no blinds, seats or players',
+    testWidgets('Start needs a buy-in; blinds yes, seats and players no',
         (t) async {
       t.view.physicalSize = const Size(1170, 2532);
       t.view.devicePixelRatio = 3;
@@ -35,11 +36,16 @@ void main() {
 
       expect(startOpacity(), lessThan(1)); // disabled
       expect(find.text('Starting Stack (optional)'), findsNothing); // cash
-      expect(find.textContaining('Blind'), findsNothing);
+      expect(find.byKey(const ValueKey('tracked-blinds-row')), findsOneWidget);
+      expect(find.text('Players'), findsNothing);
 
       await t.enterText(find.byType(TextField).at(1), '0');
       await t.pump();
-      expect(startOpacity(), lessThan(1)); // zero is not a buy-in
+      expect(startOpacity(), 1.0); // zero is a valid buy-in (freeroll)
+
+      await t.enterText(find.byType(TextField).at(1), '');
+      await t.pump();
+      expect(startOpacity(), lessThan(1)); // empty is not
 
       await t.enterText(find.byType(TextField).at(1), '200,50'); // comma ok
       await t.pump();
@@ -55,6 +61,51 @@ void main() {
       await t.tap(find.text('Tournament'));
       await t.pumpAndSettle();
       expect(find.text('Starting Stack (optional)'), findsOneWidget);
+    });
+  });
+
+  group('Track a session setup: blinds', () {
+    Future<void> pump(WidgetTester t) async {
+      SharedPreferences.setMockInitialValues({});
+      t.view.physicalSize = const Size(1170, 2532);
+      t.view.devicePixelRatio = 3;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(_app(const TrackedSessionSetupScreen()));
+      await t.pumpAndSettle();
+    }
+
+    testWidgets('cash starts on the default blinds, tournament on its own',
+        (t) async {
+      await pump(t);
+      expect(find.text('1/2'), findsOneWidget);
+      await t.tap(find.text('Tournament'));
+      await t.pumpAndSettle();
+      expect(find.text('100/200'), findsOneWidget);
+      await t.tap(find.text('Cash Game'));
+      await t.pumpAndSettle();
+      expect(find.text('1/2'), findsOneWidget);
+    });
+
+    testWidgets('the last used blinds are the default', (t) async {
+      SharedPreferences.setMockInitialValues({});
+      final last = SingleHandSetup(smallBlind: 2, bigBlind: 5);
+      await last.saveAsLastUsed();
+      t.view.physicalSize = const Size(1170, 2532);
+      t.view.devicePixelRatio = 3;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(_app(const TrackedSessionSetupScreen()));
+      await t.pumpAndSettle();
+      expect(find.text('2/5'), findsOneWidget);
+    });
+
+    testWidgets('the blinds pill opens a sheet without the players wheel',
+        (t) async {
+      await pump(t);
+      await t.tap(find.text('1/2'));
+      await t.pumpAndSettle();
+      expect(find.byType(GamePillSheet), findsOneWidget);
+      expect(find.text('Players'), findsNothing);
+      expect(find.textContaining('Custom blinds'), findsWidgets);
     });
   });
 

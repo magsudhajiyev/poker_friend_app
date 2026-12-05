@@ -20,8 +20,9 @@ import '../../../utils/number_formatter.dart';
 
 /// "5/10 Cash · 6 players" text of the game pill.
 String gamePillText(AppLocalizations l10n, SingleHandSetup s) {
-  final game =
-      s.gameType == GameType.cash ? l10n.singleHandCash : l10n.singleHandTourney;
+  final game = s.gameType == GameType.cash
+      ? l10n.singleHandCash
+      : l10n.singleHandTourney;
   return '${_compact(s.smallBlind)}/${_compact(s.bigBlind)} $game · '
       '${l10n.singleHandV2Players(s.playerCount)}';
 }
@@ -89,6 +90,10 @@ class GamePillSheet extends StatefulWidget {
   /// Tracked session: the session fixes the game type (Cash/Tournament).
   final bool lockGameType;
 
+  /// False hides the players wheel (the tracked-session setup only asks for
+  /// the blinds).
+  final bool showPlayers;
+
   const GamePillSheet({
     super.key,
     required this.setup,
@@ -98,6 +103,7 @@ class GamePillSheet extends StatefulWidget {
     required this.onAnte,
     required this.onPlayers,
     this.lockGameType = false,
+    this.showPlayers = true,
   });
 
   static Future<void> show(
@@ -109,10 +115,12 @@ class GamePillSheet extends StatefulWidget {
     required ValueChanged<bool> onAnte,
     required ValueChanged<int> onPlayers,
     bool lockGameType = false,
+    bool showPlayers = true,
+    String? title,
   }) {
     return AppSheet.show<void>(
       context: context,
-      title: AppLocalizations.of(context).singleHandV2GameTitle,
+      title: title ?? AppLocalizations.of(context).singleHandV2GameTitle,
       heightFraction: null,
       scrollable: false,
       bodyPadding: const EdgeInsets.fromLTRB(
@@ -125,6 +133,7 @@ class GamePillSheet extends StatefulWidget {
         onAnte: onAnte,
         onPlayers: onPlayers,
         lockGameType: lockGameType,
+        showPlayers: showPlayers,
       ),
     );
   }
@@ -188,8 +197,8 @@ class _GamePillSheetState extends State<GamePillSheet>
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    final levels = BlindLevel.merged(BlindLevel.baseFor(_s.gameType),
-        {...widget.extraLevels, _level});
+    final levels = BlindLevel.merged(
+        BlindLevel.baseFor(_s.gameType), {...widget.extraLevels, _level});
     // The sheet itself does not scroll (a vertical wheel inside a vertical
     // scroll view would fight for the drag); the wheels are sized from the
     // screen height instead.
@@ -226,23 +235,25 @@ class _GamePillSheetState extends State<GamePillSheet>
               ),
               footer: _customButton(l10n),
             ),
-            const SizedBox(width: AppSpacing.xxs),
-            _wheelColumn(
-              3,
-              l10n.singleHandPlayers,
-              AppWheelPicker<int>(
-                heightFraction: _wheelFraction,
-                maxHeight: _wheelMax,
-                items: const [2, 3, 4, 5, 6, 7, 8, 9],
-                selected: _s.playerCount,
-                labelBuilder: (n) => '$n',
-                onChanged: (n) {
-                  if (n == _s.playerCount) return;
-                  widget.onPlayers(n);
-                  setState(() {});
-                },
+            if (widget.showPlayers) ...[
+              const SizedBox(width: AppSpacing.xxs),
+              _wheelColumn(
+                3,
+                l10n.singleHandPlayers,
+                AppWheelPicker<int>(
+                  heightFraction: _wheelFraction,
+                  maxHeight: _wheelMax,
+                  items: const [2, 3, 4, 5, 6, 7, 8, 9],
+                  selected: _s.playerCount,
+                  labelBuilder: (n) => '$n',
+                  onChanged: (n) {
+                    if (n == _s.playerCount) return;
+                    widget.onPlayers(n);
+                    setState(() {});
+                  },
+                ),
               ),
-            ),
+            ],
           ],
         ),
         if (_s.gameType == GameType.tournament) ...[
@@ -268,7 +279,8 @@ class _GamePillSheetState extends State<GamePillSheet>
   Widget _wheelColumn(int flex, String label, Widget wheel, {Widget? footer}) =>
       Expanded(
         flex: flex,
-        child: Column(children: [_label(label), wheel, if (footer != null) footer]),
+        child: Column(
+            children: [_label(label), wheel, if (footer != null) footer]),
       );
 
   /// Always-visible way into the custom blinds form (the wheel's last item
@@ -286,15 +298,15 @@ class _GamePillSheetState extends State<GamePillSheet>
             child: Text(l10n.singleHandV2CustomBlinds,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style:
-                    AppTypography.labelChip(color: AppColors.accentPrimary)),
+                style: AppTypography.labelChip(color: AppColors.accentPrimary)),
           ),
         ),
       );
 
   Widget _label(String text) => Padding(
         padding: const EdgeInsets.only(bottom: AppSpacing.xxs),
-        child: Text(text, style: AppTypography.label(color: AppColors.textSecondary)),
+        child: Text(text,
+            style: AppTypography.label(color: AppColors.textSecondary)),
       );
 }
 

@@ -20,6 +20,7 @@ import '../services/analytics_service.dart';
 import '../services/currency_service.dart';
 import '../services/logger_service.dart';
 import '../services/single_hand_service.dart';
+import '../services/tracked_session_service.dart';
 import '../utils/decimal_input.dart';
 import '../widgets/hole_cards_dialog.dart';
 import '../widgets/playing_card_face.dart';
@@ -71,6 +72,16 @@ class SingleHandSetupScreen extends StatefulWidget {
     String? note,
   }) async {
     final s = setup ?? await SingleHandSetup.loadLastUsed();
+    final target = await _withSessionBlinds(session);
+    if (target != null && target.hasBlinds && setup == null) {
+      // First hand of this flow: start from the session's blinds. A later
+      // hand ("Log another") keeps what the player set on the last one.
+      if (s.gameType == target.gameType) {
+        s.smallBlind = target.smallBlind!;
+        s.bigBlind = target.bigBlind!;
+        s.hasBBante = target.hasBBante;
+      }
+    }
     if (!context.mounted) return null;
     return Navigator.of(context).push<SingleHandStart>(
       MaterialPageRoute(
@@ -79,11 +90,26 @@ class SingleHandSetupScreen extends StatefulWidget {
           setup: s,
           initialGroup: group,
           keepGroup: keepGroup,
-          session: session,
+          session: target,
           note: note,
         ),
       ),
     );
+  }
+
+  /// A tracked-session target with the session's stored blinds (old sessions
+  /// without blinds stay as they are). Never throws.
+  static Future<SingleHandSessionTarget?> _withSessionBlinds(
+      SingleHandSessionTarget? t) async {
+    if (t == null || t.isFull) return t;
+    try {
+      final s = await TrackedSessionService.load(t.id);
+      return s != null && s.hasBlinds
+          ? t.withBlinds(s.smallBlind, s.bigBlind, s.hasBBante)
+          : t;
+    } catch (_) {
+      return t;
+    }
   }
 
   @override
@@ -281,6 +307,20 @@ class _SingleHandSetupScreenState extends State<SingleHandSetupScreen> {
     }
   }
 
+  /// Tournament blinds rise: when the hand uses other blinds than the tracked
+  /// session holds, the session takes them so the next hand defaults to them
+  /// (also fills old sessions that had none). Fire and forget.
+  void _syncSessionBlinds() {
+    final t = _session;
+    if (t == null || t.isFull) return;
+    final ante = !_cash && _s.hasBBante;
+    final same = t.smallBlind == _s.smallBlind &&
+        t.bigBlind == _s.bigBlind &&
+        t.hasBBante == ante;
+    if (same) return;
+    TrackedSessionService.updateBlinds(t.id, _s.smallBlind, _s.bigBlind, ante);
+  }
+
   Future<void> _start() async {
     if (_starting) return;
     _starting = true;
@@ -289,6 +329,7 @@ class _SingleHandSetupScreenState extends State<SingleHandSetupScreen> {
     } catch (e) {
       LoggerService.log('SingleHand save setup: $e', level: LogLevel.WARNING);
     }
+    _syncSessionBlinds();
     AnalyticsService.singleHandStarted(
         newGroup: _group == null && _session == null, variant: 'v2');
     if (mounted) {

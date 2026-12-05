@@ -57,6 +57,7 @@ void main() {
   Map<String, dynamic>? sheetArgs;
 
   setUp(() {
+    TrackedSessionService.writeBlinds = (id, sb, bb, ante) async {};
     SharedPreferences.setMockInitialValues({});
     b = _B();
     live = [];

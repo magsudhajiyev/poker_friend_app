@@ -10,6 +10,7 @@ import 'package:poker_logger/screens/logging_mode_selection_screen.dart';
 import 'package:poker_logger/screens/single_hand_setup_screen.dart';
 import 'package:poker_logger/services/live_session_logic.dart';
 import 'package:poker_logger/services/single_hand_service.dart';
+import 'package:poker_logger/services/tracked_session_service.dart';
 import 'package:poker_logger/widgets/running_session_guard.dart';
 import 'package:poker_logger/services/session_hand_info_pref.dart';
 import 'package:poker_logger/widgets/single_hand/single_hand_result_sheet.dart';
@@ -94,6 +95,7 @@ void main() {
     SingleHandService.now = () => _t0;
     SingleHandService.newGroupId = () => 'new-id';
     SingleHandService.canAddHand = (n) => n < 50;
+    TrackedSessionService.writeBlinds = (id, sb, bb, ante) async {};
   });
 
   group('hand saved dialog (A)', () {

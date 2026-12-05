@@ -119,6 +119,13 @@ void main() {
           160.0);
     });
 
+    test('a stored 0 buy-in (freeroll) is a real buy-in', () {
+      expect(
+          StackAnalytics.sessionProfit(
+              {'finalStack': 80.0, 'totalBuyIn': 0.0}),
+          80.0);
+    });
+
     test('null without buy-in or without any end stack', () {
       expect(StackAnalytics.sessionProfit({'finalStack': 300.0}), isNull);
       expect(StackAnalytics.sessionProfit({'totalBuyIn': 100.0}), isNull);

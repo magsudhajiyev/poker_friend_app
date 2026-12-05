@@ -8,19 +8,25 @@ import '../design_system/constants/colors.dart';
 import '../design_system/constants/spacing.dart';
 import '../design_system/constants/typography.dart';
 import '../l10n/app_localizations.dart';
+import '../models/blind_level.dart';
 import '../models/game_types.dart';
+import '../models/poker_game_state.dart' show formatBlindValue;
+import '../models/single_hand_setup.dart';
 import '../services/analytics_service.dart';
 import '../services/logger_service.dart';
 import '../services/session_start_gate.dart';
 import '../services/tracked_session_service.dart';
 import '../utils/decimal_input.dart';
+import '../utils/number_formatter.dart';
 import '../utils/user_facing_error.dart';
+import '../widgets/single_hand/v2/game_pill_sheet.dart';
 import '../widgets/running_session_guard.dart';
 import 'tracked_session_hub.dart';
 
-/// "Track a session" setup: a name, Cash or Tournament, the buy-in (required)
-/// and, for tournaments, an optional starting stack in chips. No blinds, seats
-/// or players. Start = now (D21).
+/// "Track a session" setup: a name, Cash or Tournament, the buy-in (required),
+/// the blinds (default = the last used; tournaments also a BB ante) and, for
+/// tournaments, an optional starting stack in chips. No seats or players.
+/// Start = now (D21, blinds added 2026-12-01).
 class TrackedSessionSetupScreen extends StatefulWidget {
   const TrackedSessionSetupScreen({super.key});
 
@@ -36,16 +42,82 @@ class _TrackedSessionSetupScreenState extends State<TrackedSessionSetupScreen>
   final _stackCtl = TextEditingController();
   late final TabController _tabs = TabController(length: 2, vsync: this)
     ..addListener(() {
-      if (!_tabs.indexIsChanging) setState(() {});
+      if (!_tabs.indexIsChanging) _onGameTab();
     });
   bool _starting = false;
+
+  /// Blinds table: only the blinds, ante and game type are used.
+  final SingleHandSetup _blinds = SingleHandSetup();
+  final Map<GameType, BlindLevel> _remembered = {};
+  final Set<BlindLevel> _extras = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _applyLevel(BlindLevel.defaultFor(GameType.cash));
+    _loadLastUsed();
+  }
+
+  /// Default blinds = the last used ones (for their game type).
+  Future<void> _loadLastUsed() async {
+    try {
+      final last = await SingleHandSetup.loadLastUsed();
+      if (!mounted || last.smallBlind <= 0 || last.bigBlind <= 0) return;
+      _remembered[last.gameType] = BlindLevel(last.smallBlind, last.bigBlind);
+      if (last.gameType == _gameType) {
+        setState(() {
+          _applyLevel(_remembered[_gameType]!);
+          _blinds.hasBBante = last.hasBBante;
+        });
+      }
+    } catch (_) {}
+  }
+
+  void _applyLevel(BlindLevel l) {
+    _blinds.gameType = _gameType;
+    _blinds.smallBlind = l.sb;
+    _blinds.bigBlind = l.bb;
+    _extras.add(l);
+  }
+
+  BlindLevel get _level => BlindLevel(_blinds.smallBlind, _blinds.bigBlind);
+
+  /// Cash <-> Tournament: each type keeps the blinds the player picked.
+  void _onGameTab() {
+    _remembered[_blinds.gameType] = _level;
+    _applyLevel(_remembered[_gameType] ?? BlindLevel.defaultFor(_gameType));
+    setState(() {});
+  }
+
+  String _blindsText(AppLocalizations l10n) {
+    String c(double v) =>
+        v >= 1000 ? formatCompactNumber(v) : formatBlindValue(v);
+    final base = '${c(_blinds.smallBlind)}/${c(_blinds.bigBlind)}';
+    return _gameType == GameType.tournament && _blinds.hasBBante
+        ? '$base · ${l10n.singleHandBBAnte}'
+        : base;
+  }
+
+  Future<void> _openBlinds() => GamePillSheet.show(
+        context,
+        setup: _blinds,
+        extraLevels: _extras,
+        title: AppLocalizations.of(context).singleHandBlinds,
+        showPlayers: false,
+        lockGameType: true,
+        onGameType: (_) {},
+        onBlinds: (l) => setState(() => _applyLevel(l)),
+        onAnte: (v) => setState(() => _blinds.hasBBante = v),
+        onPlayers: (_) {},
+      );
 
   GameType get _gameType =>
       _tabs.index == 0 ? GameType.cash : GameType.tournament;
 
   double? get _buyIn {
     final v = parseDecimal(_buyInCtl.text);
-    return (v != null && v > 0) ? v : null;
+    // 0 is valid (a freeroll); empty / negative is not.
+    return (v != null && v >= 0) ? v : null;
   }
 
   bool get _ready => _buyIn != null && !_starting;
@@ -74,6 +146,7 @@ class _TrackedSessionSetupScreenState extends State<TrackedSessionSetupScreen>
       final name = _nameCtl.text.trim().isEmpty
           ? _defaultName(l10n)
           : _nameCtl.text.trim();
+      final cash = _gameType == GameType.cash;
       final stack = _gameType == GameType.tournament
           ? parseDecimal(_stackCtl.text)
           : null;
@@ -82,6 +155,9 @@ class _TrackedSessionSetupScreenState extends State<TrackedSessionSetupScreen>
         gameType: _gameType,
         buyIn: _buyIn!,
         startingStack: (stack != null && stack > 0) ? stack : null,
+        smallBlind: _blinds.smallBlind,
+        bigBlind: _blinds.bigBlind,
+        hasBBante: !cash && _blinds.hasBBante,
       );
       AnalyticsService.capture('tracked_session_started',
           {'game_type': _gameType.value});
@@ -103,6 +179,20 @@ class _TrackedSessionSetupScreenState extends State<TrackedSessionSetupScreen>
       if (mounted) setState(() => _starting = false);
     }
   }
+
+  Widget _blindsRow(AppLocalizations l10n) => Row(
+        key: const ValueKey('tracked-blinds-row'),
+        children: [
+          Text(l10n.singleHandBlinds, style: AppTypography.bodyMedium()),
+          const SizedBox(width: AppSpacing.xs),
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: GamePill(text: _blindsText(l10n), onTap: _openBlinds),
+            ),
+          ),
+        ],
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -149,6 +239,8 @@ class _TrackedSessionSetupScreenState extends State<TrackedSessionSetupScreen>
                 showClearButton: false,
                 onChanged: (_) => setState(() {}),
               ),
+              const SizedBox(height: AppSpacing.md),
+              _blindsRow(l10n),
               if (!cash) ...[
                 const SizedBox(height: AppSpacing.md),
                 AppTextField(

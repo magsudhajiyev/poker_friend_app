@@ -100,7 +100,9 @@ class FirebaseService {
       }
 
       // Save buy-in amount and total invested (NOT chip count)
-      if (totalBuyIn != null && totalBuyIn > 0) {
+      // A tracked freeroll has a real buy-in of 0: keep it (not "missing").
+      if (totalBuyIn != null &&
+          (totalBuyIn > 0 || (sessionType == 'tracked' && totalBuyIn == 0))) {
         sessionData.addAll({
           'buyInAmount': totalBuyIn, // Money paid for buy-in
           'totalBuyIn': totalBuyIn,  // Total money invested (starts with buy-in)

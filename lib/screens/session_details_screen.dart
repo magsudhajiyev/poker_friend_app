@@ -759,7 +759,12 @@ class _SessionDetailsScreenState extends State<SessionDetailsScreen> {
       try {
         Map<String, dynamic>? sessionData;
         try {
+          // Tracked: cloud first, SQLite fallback, so a failed cloud read
+          // never resets total invested to the bare buy-in.
           sessionData = await FirebaseService.getSession(widget.sessionId!);
+          if (sessionData == null && _tracked) {
+            sessionData = await LocalStorageService.getSession(widget.sessionId!);
+          }
         } catch (e) {
           // Fallback handled elsewhere
         }
@@ -777,7 +782,7 @@ class _SessionDetailsScreenState extends State<SessionDetailsScreen> {
             }
 
             if (sessionData['rebuys'] != null) {
-              _rebuys = List<Map<String, dynamic>>.from(sessionData['rebuys']);
+              _rebuys = LocalStorageService.decodeRebuys(sessionData['rebuys']);
             }
 
             if (sessionData['startTime'] != null) {
@@ -850,7 +855,7 @@ class _SessionDetailsScreenState extends State<SessionDetailsScreen> {
   }
 
   String _formatStackValue(double value) {
-    if (_showBBMode && _currentBigBlind > 0) {
+    if (!_tracked && _showBBMode && _currentBigBlind > 0) {
       final bbValue = value / _currentBigBlind;
       return '${bbValue.toStringAsFixed(1)} BB';
     } else {
@@ -1021,9 +1026,20 @@ class _SessionDetailsScreenState extends State<SessionDetailsScreen> {
             currentStack: _currentStack,
             stackHistory: _stackHistory,
           ).catchError((e) {});
+          _mirrorTrackedMoney();
         }
       }
     }
+  }
+
+  /// Tracked session: copies the running money into SQLite (the fallback row).
+  void _mirrorTrackedMoney() {
+    if (!_tracked || widget.sessionId == null) return;
+    TrackedSessionService.mirrorMoney(widget.sessionId!,
+        currentStack: _currentStack,
+        totalBuyIn: _totalBuyIn,
+        rebuys: _rebuys,
+        stackHistory: _stackHistory);
   }
 
   void _showOptionsMenu() {
@@ -1288,7 +1304,23 @@ class _SessionDetailsScreenState extends State<SessionDetailsScreen> {
       context,
       session: SingleHandSessionTarget(t.id, t.name, t.gameType),
     );
-    if (mounted) _loadTrackedHands();
+    if (mounted) {
+      _loadTrackedHands();
+      _refreshTrackedBlinds();
+    }
+  }
+
+  /// The hand setup may have moved the session to other blinds.
+  Future<void> _refreshTrackedBlinds() async {
+    try {
+      final s = await TrackedSessionService.load(widget.tracked!.id);
+      if (s == null || !s.hasBlinds || !mounted) return;
+      setState(() {
+        _currentSmallBlind = s.smallBlind;
+        _currentBigBlind = s.bigBlind;
+        _currentHasBBante = s.hasBBante;
+      });
+    } catch (_) {}
   }
 
   Future<void> _endTracked() async {
@@ -1798,6 +1830,10 @@ class _SessionDetailsScreenState extends State<SessionDetailsScreen> {
           'changeType': 'manual_increase',
           'changeAmount': chips,
           'note': noteText,
+          // Money paid for the add-on (changeAmount is chips): analytics
+          // counts it and adds the price to "Total invested".
+          'price': price,
+          'kind': 'addon',
           if (_easy && widget.sessionManager != null)
             'handNumber': widget.sessionManager!.lastHandNumber,
         });
@@ -1810,6 +1846,7 @@ class _SessionDetailsScreenState extends State<SessionDetailsScreen> {
           totalBuyIn: _totalBuyIn,
           stackHistory: _stackHistory,
         ).catchError((e) {});
+        _mirrorTrackedMoney();
       }
     }
   }
@@ -1977,6 +2014,7 @@ class _SessionDetailsScreenState extends State<SessionDetailsScreen> {
         } catch (e) {
           debugPrint('Error saving rebuy: $e');
         }
+        _mirrorTrackedMoney();
       }
 
       ScaffoldMessenger.of(context).showSnackBar(
@@ -2302,6 +2340,12 @@ class _SessionDetailsScreenState extends State<SessionDetailsScreen> {
                                     _buildDivider(),
                                     _buildStatRow(l10n.individualTotalInvested, CurrencyService.formatCash(_totalBuyIn)),
                                     _buildDivider(),
+                                    if (_tracked && _currentBigBlind > 0) ...[
+                                      _buildStatRow(
+                                          l10n.individualBlindsLabel,
+                                          '${formatBlindValue(_currentSmallBlind)}/${formatBlindValue(_currentBigBlind)}'),
+                                      _buildDivider(),
+                                    ],
                                     if (!_tracked) ...[
                                       _buildClickableStatRow(l10n.individualBlindsLabel, '${formatBlindValue(_currentSmallBlind)}/${formatBlindValue(_currentBigBlind)}', _showUpdateBlindsDialog),
                                       _buildDivider(),

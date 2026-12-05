@@ -51,8 +51,7 @@ class _LiveSessionBarState extends State<LiveSessionBar>
   void dispose() {
     _tick?.cancel();
     OnboardingState.notifier.removeListener(_onChanged);
-    LiveSessionNotificationService.running
-        .removeListener(_onRunningChanged);
+    LiveSessionNotificationService.running.removeListener(_onRunningChanged);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -87,7 +86,8 @@ class _LiveSessionBarState extends State<LiveSessionBar>
     final r = LiveSessionNotificationService.running.value ??
         await LiveSessionNotificationService.current();
     if (r == null || !mounted) return;
-    if (!LiveSessionLogic.isOverdue(r.startTime, DateTime.now())) return;
+    if (!LiveSessionLogic.isOverdue(r.startTime, SessionStartGate.now()))
+      return;
     if (ModalRoute.of(context)?.isCurrent != true) return;
     _askedThisOpen = true;
     await showLiveSessionPrompt(context, r);
@@ -109,7 +109,8 @@ class _LiveSessionBarState extends State<LiveSessionBar>
       return const SizedBox.shrink();
     }
     final l10n = AppLocalizations.of(context);
-    final elapsed = LiveSessionLogic.elapsedLabel(r.startTime, DateTime.now());
+    final elapsed =
+        LiveSessionLogic.elapsedLabel(r.startTime, SessionStartGate.now());
     final name = runningSessionLabel(l10n, r);
     return Padding(
       padding: const EdgeInsets.fromLTRB(
@@ -171,10 +172,9 @@ class _LiveSessionBarState extends State<LiveSessionBar>
 Future<void> showLiveSessionPrompt(
     BuildContext context, LiveSessionRecord record) async {
   final l10n = AppLocalizations.of(context);
-  final name =
-      runningSessionLabel(l10n, record);
+  final name = runningSessionLabel(l10n, record);
   final elapsed =
-      LiveSessionLogic.elapsedLabel(record.startTime, DateTime.now());
+      LiveSessionLogic.elapsedLabel(record.startTime, SessionStartGate.now());
   final choice = await AppDialog.show<_Choice>(
     context,
     title: l10n.liveSessionStillPlayingTitle,
@@ -240,8 +240,8 @@ Future<DateTime?> _pickEndTime(
       context: context,
       helpText: l10n.liveSessionPickEndTimeHelp,
       initialDate: now,
-      firstDate: DateTime(record.startTime.year, record.startTime.month,
-          record.startTime.day),
+      firstDate: DateTime(
+          record.startTime.year, record.startTime.month, record.startTime.day),
       lastDate: now,
     );
     if (date == null || !context.mounted) return null;
