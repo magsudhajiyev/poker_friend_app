@@ -1,5 +1,6 @@
 import 'dart:async';
-import 'dart:io' show Platform;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 
 import 'package:app_tracking_transparency/app_tracking_transparency.dart';
 import 'package:facebook_app_events/facebook_app_events.dart';
@@ -63,7 +64,11 @@ class MetaAttributionService {
   /// few seconds (bounded), so a first-run user gets the prompt right after
   /// the tour/paywall chain instead of on top of it.
   static void requestTrackingWhenSafe() {
-    if (!Platform.isIOS || _trackingFlowStarted) return;
+    if (kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.iOS ||
+        _trackingFlowStarted) {
+      return;
+    }
     _trackingFlowStarted = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_trackingLoop());

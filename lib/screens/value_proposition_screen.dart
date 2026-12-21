@@ -1,5 +1,5 @@
-import 'dart:io' show Platform;
-
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/material.dart';
 
 import '../design_system/constants/colors.dart';
@@ -49,7 +49,9 @@ class _ValuePropositionScreenState extends State<ValuePropositionScreen>
     with TickerProviderStateMixin {
   late final AnimationController _controller;
 
-  bool get _isApple => Platform.isIOS || Platform.isMacOS;
+  bool get _isApple =>
+      defaultTargetPlatform == TargetPlatform.iOS ||
+      defaultTargetPlatform == TargetPlatform.macOS;
   String get _storeName => _isApple ? 'App Store' : 'Google Play';
 
   /// Total trial length in days (a month is treated as 30 for the timeline, to

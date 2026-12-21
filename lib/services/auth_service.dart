@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:sign_in_with_apple/sign_in_with_apple.dart';
@@ -223,6 +224,7 @@ class AuthService {
     if (user == null || !user.isAnonymous) {
       throw 'No guest session to upgrade. Please sign in normally.';
     }
+    if (kIsWeb) return _linkWithPopupOnWeb(user, GoogleAuthProvider(), 'google');
     try {
       final GoogleSignInAccount? googleUser = await _googleSignIn.signIn();
       if (googleUser == null) return null; // User cancelled
@@ -266,6 +268,7 @@ class AuthService {
     if (user == null || !user.isAnonymous) {
       throw 'No guest session to upgrade. Please sign in normally.';
     }
+    if (kIsWeb) return _linkWithPopupOnWeb(user, AppleAuthProvider(), 'apple');
     try {
       final rawNonce = _generateNonce();
       final nonce = _sha256ofString(rawNonce);
@@ -555,6 +558,52 @@ class AuthService {
     }
   }
 
+  // ==================== Sign-in in a browser ====================
+  // The google_sign_in and sign_in_with_apple plugins only work in the
+  // phone apps. In a browser (Flutter web, e.g. the gitfri preview) Firebase
+  // opens its own sign-in pop-up instead. Phones never take these paths.
+
+  static bool _popupClosed(FirebaseAuthException e) =>
+      e.code == 'popup-closed-by-user' ||
+      e.code == 'cancelled-popup-request' ||
+      e.code == 'user-cancelled';
+
+  static Future<UserCredential?> _signInWithPopupOnWeb(
+      AuthProvider provider, String method) async {
+    try {
+      final userCredential = await _auth.signInWithPopup(provider);
+      final user = userCredential.user;
+      if (user != null) {
+        await ensureUserDocument();
+        clearExplicitLogoutFlag();
+        unawaited(LoggerService.setUserId(user.uid));
+        unawaited(LoggerService.logEvent('login', parameters: {'method': method}));
+        try {
+          await PartnerGrantService.init(user.uid);
+        } catch (_) {}
+      }
+      return userCredential;
+    } on FirebaseAuthException catch (e) {
+      if (_popupClosed(e)) return null;
+      throw _getAuthException(e);
+    }
+  }
+
+  static Future<UserCredential?> _linkWithPopupOnWeb(
+      User user, AuthProvider provider, String method) async {
+    try {
+      final linked = await user.linkWithPopup(provider);
+      if (linked.user != null) {
+        await _finalizeAnonymousLink(currentUser!, method);
+      }
+      return linked;
+    } on FirebaseAuthException catch (e) {
+      if (_popupClosed(e)) return null;
+      if (_isLinkConflict(e)) throw const AnonymousLinkConflictException();
+      throw _getAuthException(e);
+    }
+  }
+
   // ==================== Google Sign-In ====================
 
   /// Sign in (or register) with Google.
@@ -563,6 +612,7 @@ class AuthService {
   /// registered with email/password — the UI should catch this and show
   /// a password dialog to link accounts.
   static Future<UserCredential?> signInWithGoogle() async {
+    if (kIsWeb) return _signInWithPopupOnWeb(GoogleAuthProvider(), 'google');
     try {
       final GoogleSignInAccount? googleUser = await _googleSignIn.signIn();
       if (googleUser == null) return null; // User cancelled
@@ -725,6 +775,7 @@ class AuthService {
   /// registered with email/password — the UI should catch this and show
   /// a password dialog to link accounts.
   static Future<UserCredential?> signInWithApple() async {
+    if (kIsWeb) return _signInWithPopupOnWeb(AppleAuthProvider(), 'apple');
     try {
       final rawNonce = _generateNonce();
       final nonce = _sha256ofString(rawNonce);
